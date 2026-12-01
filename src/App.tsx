@@ -1,7 +1,7 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { App as CapacitorApp } from '@capacitor/app';
-import { Plus, Sprout, Settings, BarChart3, Home, Bell, X, Download, FolderOpen, AlertTriangle, ChevronsUpDown, LayoutGrid, Layers, Search } from 'lucide-react';
-import { AppData, Batch, BatchStats, CropType, AppConfig, Reminder, WateringRecord, BatchNote, BatchPhoto } from './types';
+import { Plus, Sprout, Settings, Home, Bell, X, Download, FolderOpen, AlertTriangle, ChevronsUpDown, LayoutGrid, Layers, Search, Package, CalendarDays, ClipboardList, Boxes, Users } from 'lucide-react';
+import { AppData, Batch, BatchStats, CropType, AppConfig, Reminder, WateringRecord, BatchNote, BatchPhoto, SupplyItem, SupplyKind, Customer, PaymentMethod, Sale, Order, OrderItem, Subscription } from './types';
 import { useAppData, UpdateAppData } from './hooks/useAppData';
 import { useReminders } from './hooks/useReminders';
 import { useDailySnapshot } from './hooks/useBackup';
@@ -29,14 +29,53 @@ import LostTraySheet, { TrayLoss } from './components/LostTraySheet';
 import HarvestSheet from './components/HarvestSheet';
 import AppLogo from './components/AppLogo';
 import InfoPage, { InfoPageKind } from './components/InfoPage';
-import { getDaysSince, todayLocal } from './utils/dateUtils';
+import ModeSwitch, { AppMode } from './components/ModeSwitch';
+import ShopSettingsPanel from './components/shop/ShopSettingsPanel';
+import { accentColor } from './data/shop';
+import SuppliesPanel from './components/supplies/SuppliesPanel';
+import SupplyDetail from './components/supplies/SupplyDetail';
+import { LotForm, SupplyForm } from './components/supplies/SupplyForms';
+import { suppliesForBatch, supplyAlerts } from './utils/supplies';
+import { addHarvestToStock, moveStock, sellFromStock, stockAlerts } from './utils/stock';
+import StockPanel from './components/shop/StockPanel';
+import StockCrop, { AddStock } from './components/shop/StockCrop';
+import ShopToday from './components/shop/ShopToday';
+import { CustomerForm, CustomerPage, CustomersPanel, paymentFor } from './components/shop/Customers';
+import { PriceList, SaleForm, SalePage } from './components/shop/Sales';
+import { CustomerOrders, OrderForm, OrderPage, OrdersPanel, SubscriptionForm, SubscriptionPage } from './components/shop/Orders';
+import { Delivery, deliveriesBetween, deliveryListText, orderCode, pickMix } from './utils/orders';
+import { defaultMixCrops, SowPlan, supplyPlan } from './utils/plan';
+import { SowForOrders, SowForOrdersPage } from './components/farm/SowForOrders';
+import ProfitReportPanel from './components/shop/ProfitReport';
+import NotificationSettingsPanel from './components/NotificationSettingsPanel';
+import { LocalNotifications } from '@capacitor/local-notifications';
+import { daySummary } from './utils/dailySummary';
+import { scheduleReminders, sendTestNotification } from './utils/notify';
+import { customerDue, recordPayment, returnSaleStock, saleCode } from './utils/sales';
+import { formatDate, getDaysSince, todayLocal } from './utils/dateUtils';
 import { activeTrays, batchYieldGrams, freeSlots, highestBatchNumber, highestTrayNumber, isBatchGrowing, isBatchLost, lostTrays, newId, syncCounters, trayCode } from './utils/batches';
 import { stageConfig } from './data/stages';
 import { defaultCategories, defaultCategoryIcons, defaultCropTypes } from './data/cropTypes';
 import { generateTestBatches } from './utils/generateTestData';
 import { appInfo } from './data/appInfo';
 
-type Tab = 'home' | 'shelves' | 'batches' | 'reports' | 'config';
+type FarmTab = 'home' | 'shelves' | 'batches' | 'supplies';
+type ShopTab = 'today' | 'orders' | 'stock' | 'customers';
+type Tab = FarmTab | ShopTab | 'config';
+
+// The first tab of each mode, where Back and a swipe from the left edge lead.
+const startTab = (mode: AppMode): Tab => (mode === 'farm' ? 'home' : 'today');
+const SHOP_TABS: Tab[] = ['today', 'orders', 'stock', 'customers'];
+
+// The last mode used, remembered on this phone only.
+const MODE_KEY = 'thulir-mode';
+const savedMode = (): AppMode => {
+  try {
+    return localStorage.getItem(MODE_KEY) === 'shop' ? 'shop' : 'farm';
+  } catch {
+    return 'farm';
+  }
+};
 
 interface TrackerAppProps {
   data: AppData;
@@ -46,7 +85,11 @@ interface TrackerAppProps {
 }
 
 function TrackerApp({ data, update, saveError, onRetrySave }: TrackerAppProps) {
-  const { batches, cropTypes, config, reminders } = data;
+  const { batches, cropTypes, config, reminders, supplies, stock, customers, prices, sales, orders, subscriptions } = data;
+  const currency = config.shop.currency;
+  const setSupplies = (fn: (prev: SupplyItem[]) => SupplyItem[]) => update(d => ({ ...d, supplies: fn(d.supplies) }));
+  const saveSupply = (item: SupplyItem) =>
+    setSupplies(prev => (prev.some(i => i.id === item.id) ? prev.map(i => (i.id === item.id ? item : i)) : [...prev, item]));
   const setBatches = (fn: (prev: Batch[]) => Batch[]) => update(d => ({ ...d, batches: fn(d.batches) }));
   const setCropTypes = (next: CropType[]) => update(d => ({ ...d, cropTypes: next }));
   const setConfig = (next: AppConfig) => {
@@ -62,12 +105,18 @@ function TrackerApp({ data, update, saveError, onRetrySave }: TrackerAppProps) {
     update(d => ({ ...d, config: { ...next, farmLayout: fits ? layout : undefined } }));
   };
   const setReminders = (fn: (prev: Reminder[]) => Reminder[]) => update(d => ({ ...d, reminders: fn(d.reminders) }));
-  const [activeTab, setActiveTab] = useState<Tab>('home');
+  const shopOn = config.shop.enabled;
+  const [chosenMode, setChosenMode] = useState<AppMode>(savedMode);
+  const mode: AppMode = shopOn ? chosenMode : 'farm';
+  const [activeTab, setActiveTab] = useState<Tab>(() => startTab(mode));
   const [stageFilter, setStageFilter] = useState<StageFilter>('all');
   const [batchSearch, setBatchSearch] = useState('');
   const [selectedTray, setSelectedTray] = useState<{ batchId: string; trayId: string } | null>(null);
   const mainRef = useRef<HTMLElement>(null);
   const [isModalOpen, setIsModalOpen] = useState(false);
+  // A new batch started from "Sow for orders": its crop and number of trays.
+  const [batchPreset, setBatchPreset] = useState<{ crop: string; trays: number } | null>(null);
+  const [showSowPlan, setShowSowPlan] = useState(false);
   const [editBatch, setEditBatch] = useState<Batch | null>(null);
   const [expandedIds, setExpandedIds] = useState<Set<string>>(new Set());
   const [lossSheet, setLossSheet] = useState<{ batchId: string; trayIds: string[] } | null>(null);
@@ -81,6 +130,25 @@ function TrackerApp({ data, update, saveError, onRetrySave }: TrackerAppProps) {
   const [cropPhotos, setCropPhotos] = useState<string | null>(null);
   const [settingsPage, setSettingsPage] = useState<SettingsPage | null>(null);
   const [showTasks, setShowTasks] = useState(false);
+  // Supplies: the item page that's open, and a form on top of it.
+  const [supplyId, setSupplyId] = useState<string | null>(null);
+  // Stock: one crop's page, and the add-stock form.
+  const [stockCrop, setStockCrop] = useState<string | null>(null);
+  const [addingStock, setAddingStock] = useState(false);
+  // Customers and sales: a customer's or sale's page, and a form on top.
+  const [customerPage, setCustomerPage] = useState<string | null>(null);
+  const [customerForm, setCustomerForm] = useState<{ id?: string } | null>(null);
+  const [salePage, setSalePage] = useState<string | null>(null);
+  // A new sale, or the delivery of an order or of one date of a subscription.
+  const [saleForm, setSaleForm] = useState<{ customerId?: string; items?: OrderItem[]; orderId?: string; subscriptionId?: string; date?: string } | null>(null);
+  // Orders and subscriptions: a page, and a form on top.
+  const [orderPage, setOrderPage] = useState<string | null>(null);
+  const [orderForm, setOrderForm] = useState<{ id?: string; customerId?: string } | null>(null);
+  const [subPage, setSubPage] = useState<string | null>(null);
+  const [subForm, setSubForm] = useState<{ id?: string; customerId?: string } | null>(null);
+  const [supplyForm, setSupplyForm] = useState<
+    { mode: 'new'; kind?: SupplyKind } | { mode: 'edit'; id: string } | { mode: 'lot'; itemId: string; lotId?: string } | null
+  >(null);
 
   const [quickActionModal, setQuickActionModal] = useState<{
     isOpen: boolean;
@@ -112,7 +180,7 @@ function TrackerApp({ data, update, saveError, onRetrySave }: TrackerAppProps) {
     else if (harvestBatchId) setHarvestBatchId(null);
     else if (lossSheet) setLossSheet(null);
     else if (quickActionModal.isOpen) setQuickActionModal({ isOpen: false, batch: null, actionType: null });
-    else if (isModalOpen) { setIsModalOpen(false); setEditBatch(null); }
+    else if (isModalOpen) handleCloseModal();
     else if (viewerPhoto) setViewerPhoto(null);
     else if (compareBatchId) setCompareBatchId(null);
     else if (galleryBatchId) setGalleryBatchId(null);
@@ -121,8 +189,21 @@ function TrackerApp({ data, update, saveError, onRetrySave }: TrackerAppProps) {
     else if (showNotifications) setShowNotifications(false);
     else if (selectedTray) setSelectedTray(null);
     else if (showTasks) setShowTasks(false);
+    else if (showSowPlan) setShowSowPlan(false);
+    else if (saleForm) setSaleForm(null);
+    else if (customerForm) setCustomerForm(null);
+    else if (subForm) setSubForm(null);
+    else if (orderForm) setOrderForm(null);
+    else if (salePage) setSalePage(null);
+    else if (subPage) setSubPage(null);
+    else if (orderPage) setOrderPage(null);
+    else if (customerPage) setCustomerPage(null);
+    else if (addingStock) setAddingStock(false);
+    else if (stockCrop) setStockCrop(null);
+    else if (supplyForm) setSupplyForm(null);
+    else if (supplyId) setSupplyId(null);
     else if (settingsPage) setSettingsPage(null);
-    else if (activeTab !== 'home') setActiveTab('home');
+    else if (activeTab !== startTab(mode)) setActiveTab(startTab(mode));
     else CapacitorApp.exitApp();
   };
   const goBackRef = useRef(goBack);
@@ -133,13 +214,42 @@ function TrackerApp({ data, update, saveError, onRetrySave }: TrackerAppProps) {
     return () => { handle.then(h => h.remove()); };
   }, []);
 
-  // A swipe from the left edge on a tab other than Home goes back to Home (pushed screens handle their own swipe).
-  const activeTabRef = useRef(activeTab);
-  activeTabRef.current = activeTab;
+  // Tapping a reminder opens the side it's mostly about: Farm Home, or the Shop's Today.
+  const openFromNotificationRef = useRef<(tab: unknown) => void>(() => {});
+  openFromNotificationRef.current = tab => {
+    if (tab === 'today' && config.shop.enabled) switchMode('shop');
+    else switchMode('farm');
+  };
+  useEffect(() => {
+    const handle = LocalNotifications.addListener('localNotificationActionPerformed', a => openFromNotificationRef.current(a.notification.extra?.tab));
+    return () => { handle.then(h => h.remove()).catch(() => {}); };
+  }, []);
+
+  // A swipe from the left edge on a tab other than the mode's first one goes back to it (pushed screens handle their
+  // own swipe).
+  const atStartRef = useRef(true);
+  atStartRef.current = activeTab === startTab(mode);
   useEffect(() => attachSwipeBack(mainRef.current!, () => goBackRef.current(), {
     slideOut: false,
-    enabled: () => activeTabRef.current !== 'home',
+    enabled: () => !atStartRef.current,
   }), []);
+
+  const switchMode = (next: AppMode) => {
+    setChosenMode(next);
+    try {
+      localStorage.setItem(MODE_KEY, next);
+    } catch {
+      // not remembered; nothing else depends on it
+    }
+    setActiveTab(startTab(next));
+    setSettingsPage(null);
+    mainRef.current?.scrollTo(0, 0);
+  };
+
+  // Turning Shop off while on a Shop tab goes back to the farm.
+  useEffect(() => {
+    if (!shopOn && SHOP_TABS.includes(activeTab)) setActiveTab('home');
+  }, [shopOn, activeTab]);
 
   const availableSlots = useMemo(() => freeSlots(batches, config.totalTrays), [batches, config.totalTrays]);
 
@@ -200,10 +310,14 @@ function TrackerApp({ data, update, saveError, onRetrySave }: TrackerAppProps) {
         updatedAt: new Date().toISOString(),
       };
       const exists = d.batches.some(b => b.id === saved.id);
+      // A new batch takes its seed and growing media off the stock in Supplies.
+      const taken = exists ? null : suppliesForBatch(d.supplies, saved);
+      if (taken && taken.use.length > 0) saved.supplyUse = taken.use;
       return {
         ...d,
         batches: exists ? d.batches.map(b => (b.id === saved.id ? saved : b)) : [...d.batches, saved],
         config: { ...d.config, lastBatchNumber: lastBatch, lastTrayNumber: lastTray },
+        supplies: taken ? taken.supplies : d.supplies,
       };
     });
     if (!batches.some(b => b.id === batch.id)) setExpandedIds(prev => new Set(prev).add(batch.id));
@@ -240,22 +354,28 @@ function TrackerApp({ data, update, saveError, onRetrySave }: TrackerAppProps) {
   };
 
   // Records the harvest: per-tray weights in grams, the date, and the batch total. Also used to correct weights later.
+  // Also adds the weighed harvest to Shop's stock (or updates it when weighed again).
   const harvestBatch = (batchId: string, weights: Record<string, number | undefined>, date: string) => {
-    setBatches(prev => prev.map(b => {
-      if (b.id !== batchId) return b;
-      const trays = b.trays.map(t => (t.id in weights ? { ...t, harvestWeight: weights[t.id] } : t));
-      const total = trays.reduce((sum, t) => sum + (t.status === 'active' ? t.harvestWeight ?? 0 : 0), 0);
-      const weighed = trays.some(t => t.status === 'active' && t.harvestWeight != null);
-      return {
-        ...b,
-        trays,
-        stage: 'completed',
-        actualHarvestDate: date,
-        // Without any tray weights, keep an older total (e.g. from before trays were weighed).
-        ...(weighed ? { yieldAmount: Math.round(total * 10) / 10, yieldUnit: 'grams' as const } : {}),
-        updatedAt: new Date().toISOString(),
-      };
-    }));
+    update(d => {
+      let stock = d.stock;
+      const nextBatches = d.batches.map(b => {
+        if (b.id !== batchId) return b;
+        const trays = b.trays.map(t => (t.id in weights ? { ...t, harvestWeight: weights[t.id] } : t));
+        const total = trays.reduce((sum, t) => sum + (t.status === 'active' ? t.harvestWeight ?? 0 : 0), 0);
+        const weighed = trays.some(t => t.status === 'active' && t.harvestWeight != null);
+        if (weighed) stock = addHarvestToStock(stock, b, total, date, d.cropTypes);
+        return {
+          ...b,
+          trays,
+          stage: 'completed' as const,
+          actualHarvestDate: date,
+          // Without any tray weights, keep an older total (e.g. from before trays were weighed).
+          ...(weighed ? { yieldAmount: Math.round(total * 10) / 10, yieldUnit: 'grams' as const } : {}),
+          updatedAt: new Date().toISOString(),
+        };
+      });
+      return { ...d, batches: nextBatches, stock };
+    });
     setHarvestBatchId(null);
   };
 
@@ -327,6 +447,12 @@ function TrackerApp({ data, update, saveError, onRetrySave }: TrackerAppProps) {
   const handleCloseModal = () => {
     setIsModalOpen(false);
     setEditBatch(null);
+    setBatchPreset(null);
+  };
+  const sowFor = (p: SowPlan) => {
+    setBatchPreset({ crop: p.crop, trays: p.trays });
+    setEditBatch(null);
+    setIsModalOpen(true);
   };
 
   const updatePhotos = (batchId: string, fn: (photos: BatchPhoto[]) => BatchPhoto[]) =>
@@ -412,13 +538,157 @@ function TrackerApp({ data, update, saveError, onRetrySave }: TrackerAppProps) {
 
   const allExpanded = batches.length > 0 && batches.every(b => expandedIds.has(b.id));
 
-  const tabs: { key: Tab; label: string; icon: React.FC<{ className?: string }> }[] = [
-    { key: 'home', label: 'Home', icon: Home },
-    { key: 'shelves', label: 'Shelves', icon: LayoutGrid },
-    { key: 'batches', label: 'Batches', icon: Layers },
-    { key: 'reports', label: 'Insights', icon: BarChart3 },
-    { key: 'config', label: 'Settings', icon: Settings },
-  ];
+  const tabs: { key: Tab; label: string; icon: React.FC<{ className?: string }> }[] = mode === 'farm'
+    ? [
+        { key: 'home', label: 'Home', icon: Home },
+        { key: 'shelves', label: 'Shelves', icon: LayoutGrid },
+        { key: 'batches', label: 'Batches', icon: Layers },
+        { key: 'supplies', label: 'Supplies', icon: Package },
+        { key: 'config', label: 'Settings', icon: Settings },
+      ]
+    : [
+        { key: 'today', label: 'Today', icon: CalendarDays },
+        { key: 'orders', label: 'Orders', icon: ClipboardList },
+        { key: 'stock', label: 'Stock', icon: Boxes },
+        { key: 'customers', label: 'Customers', icon: Users },
+        { key: 'config', label: 'Settings', icon: Settings },
+      ];
+  // What to sow so the Shop's orders and subscriptions have enough (only when selling).
+  // and where each upcoming delivery's microgreens come from (stock, a growing batch, a sowing to make).
+  const supply = useMemo(
+    () =>
+      shopOn
+        ? supplyPlan(batches, stock, orders, subscriptions, cropTypes, todayLocal(), defaultMixCrops(batches, prices, cropTypes))
+        : { plans: [], short: [], deliveries: new Map() },
+    [shopOn, batches, stock, orders, subscriptions, cropTypes, prices]
+  );
+  const sowing = supply;
+  // Keeps the phone's reminders for the coming week in step with the data, and with the date when the app comes back.
+  const [resumed, setResumed] = useState(0);
+  useEffect(() => {
+    const handle = CapacitorApp.addListener('resume', () => setResumed(n => n + 1));
+    return () => { handle.then(h => h.remove()); };
+  }, []);
+  useEffect(() => {
+    const timer = setTimeout(() => scheduleReminders(data, supply.plans, todayLocal()).catch(() => {}), 1500);
+    return () => clearTimeout(timer);
+  }, [data, supply.plans, resumed]);
+  // The crops a subscription's last delivery had, so the next mixed box rotates to others.
+  const lastCrops = (subscriptionId?: string) => {
+    const sub = subscriptions.find(x => x.id === subscriptionId);
+    const last = sub?.delivered.slice().sort((a, b) => b.date.localeCompare(a.date))[0];
+    return sales.find(x => x.id === last?.saleId)?.items.map(i => i.crop) ?? [];
+  };
+  // Today's boxes as they'd be packed from stock now, one after another so two boxes don't count the same grams.
+  const packs = useMemo(() => {
+    const today = todayLocal();
+    const result = new Map<string, { items: OrderItem[]; short: number }>();
+    let left = stock;
+    for (const d of deliveriesBetween(orders, subscriptions, today, today, true)) {
+      const items = [...d.items];
+      for (const i of d.items) left = sellFromStock(left, i.crop, i.grams, today).stock;
+      let short = 0;
+      if (d.mix) {
+        const pick = pickMix(d.mix, left, today, lastCrops(d.subscription?.id));
+        for (const i of pick.items) left = sellFromStock(left, i.crop, i.grams, today).stock;
+        items.push(...pick.items);
+        short = pick.short;
+      }
+      result.set(d.key, { items, short });
+    }
+    return result;
+  }, [stock, orders, subscriptions, sales]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Work waiting on the other side of the switch: batches ready to harvest on the farm, and sowings due today.
+  const farmBadge =
+    batches.filter(b => b.stage === 'harvest' && isBatchGrowing(b)).length + sowing.plans.filter(p => p.sowBy <= todayLocal()).length;
+  // Shop: deliveries due today (or overdue), and stock to sell today or tomorrow or past its use-by date.
+  const shopBadge = useMemo(() => {
+    const today = todayLocal();
+    return deliveriesBetween(orders, subscriptions, today, today, true).length + stockAlerts(stock, today).length;
+  }, [stock, orders, subscriptions]);
+  const alerts = useMemo(() => supplyAlerts(supplies, todayLocal()), [supplies]);
+  const saveCustomer = (c: Customer) =>
+    update(d => ({ ...d, customers: d.customers.some(x => x.id === c.id) ? d.customers.map(x => (x.id === c.id ? c : x)) : [...d.customers, c] }));
+  // A sale gets the next sale number and takes its microgreens from stock (earliest use-by first). A delivery also
+  // marks its order delivered, or its subscription date.
+  const saveSale = (sale: Omit<Sale, 'number'>) => {
+    const start = saleForm;
+    update(d => {
+      const number = d.config.lastSaleNumber + 1;
+      let nextStock = d.stock;
+      for (const item of sale.items) nextStock = sellFromStock(nextStock, item.crop, item.grams, sale.date, sale.id).stock;
+      return {
+        ...d,
+        sales: [...d.sales, { ...sale, number }],
+        stock: nextStock,
+        orders: start?.orderId ? d.orders.map(o => (o.id === start.orderId ? { ...o, status: 'delivered' as const, saleId: sale.id } : o)) : d.orders,
+        subscriptions:
+          start?.subscriptionId && start.date
+            ? d.subscriptions.map(s => (s.id === start.subscriptionId ? { ...s, delivered: [...s.delivered, { date: start.date!, saleId: sale.id }] } : s))
+            : d.subscriptions,
+        config: { ...d.config, lastSaleNumber: number },
+      };
+    });
+    setSaleForm(null);
+    setSalePage(sale.id);
+  };
+  // Deleting a sale puts its stock back and reopens the order or subscription delivery it was for.
+  const deleteSale = (saleId: string) =>
+    update(d => ({
+      ...d,
+      sales: d.sales.filter(x => x.id !== saleId),
+      stock: returnSaleStock(d.stock, saleId),
+      orders: d.orders.map(o => (o.saleId === saleId ? { ...o, status: 'open' as const, saleId: undefined } : o)),
+      subscriptions: d.subscriptions.map(s => (s.delivered.some(x => x.saleId === saleId) ? { ...s, delivered: s.delivered.filter(x => x.saleId !== saleId) } : s)),
+    }));
+  // A new order gets the next order number.
+  const saveOrder = (o: Order) => {
+    const isNew = !orders.some(x => x.id === o.id);
+    update(d => {
+      if (d.orders.some(x => x.id === o.id)) return { ...d, orders: d.orders.map(x => (x.id === o.id ? o : x)) };
+      const number = d.config.lastOrderNumber + 1;
+      return { ...d, orders: [...d.orders, { ...o, number }], config: { ...d.config, lastOrderNumber: number } };
+    });
+    setOrderForm(null);
+    if (isNew) setOrderPage(o.id);
+  };
+  const updateSub = (id: string, fn: (s: Subscription) => Subscription) =>
+    update(d => ({ ...d, subscriptions: d.subscriptions.map(s => (s.id === id ? fn(s) : s)) }));
+  const saveSub = (s: Subscription) => {
+    const isNew = !subscriptions.some(x => x.id === s.id);
+    update(d => ({ ...d, subscriptions: isNew ? [...d.subscriptions, s] : d.subscriptions.map(x => (x.id === s.id ? s : x)) }));
+    setSubForm(null);
+    if (isNew) setSubPage(s.id);
+  };
+  // Delivering opens the sale filled in: chosen crops as ordered, a mixed box as picked from stock.
+  const deliver = (d: Delivery) => {
+    const packed = packs.get(d.key)?.items;
+    const items = packed ?? [...d.items, ...(d.mix ? pickMix(d.mix, stock, todayLocal(), lastCrops(d.subscription?.id), d.items).items : [])];
+    setSaleForm({ customerId: d.customerId, items, orderId: d.order?.id, subscriptionId: d.subscription?.id, date: d.date });
+  };
+  const markMissed = (subscriptionId: string, date: string, missed: boolean) =>
+    updateSub(subscriptionId, s => ({ ...s, missed: missed ? [...new Set([...s.missed, date])] : s.missed.filter(x => x !== date) }));
+  const openDelivery = (d: Delivery) => (d.order ? setOrderPage(d.order.id) : d.subscription && setSubPage(d.subscription.id));
+  const shareDeliveries = async (list: Delivery[]) => {
+    const text = deliveryListText(list, customers, `Deliveries · ${formatDate(todayLocal())}`, d => packs.get(d.key)?.items ?? d.items);
+    try {
+      if (navigator.share) return await navigator.share({ text });
+    } catch {
+      return; // cancelled
+    }
+    window.open(`https://wa.me/?text=${encodeURIComponent(text)}`, '_blank');
+  };
+  const payCustomer = (customerId: string, amount: number, method: PaymentMethod) =>
+    update(d => ({ ...d, sales: recordPayment(d.sales, customerId, paymentFor(amount, method)).sales }));
+  const paySale = (saleId: string, amount: number, method: PaymentMethod) =>
+    update(d => ({ ...d, sales: d.sales.map(s => (s.id === saleId ? { ...s, payments: [...s.payments, paymentFor(amount, method)] } : s)) }));
+
+  // Opens a supply's page on the Supplies tab (from a care task, for example).
+  const openSupply = (itemId: string) => {
+    setShowTasks(false);
+    setActiveTab('supplies');
+    setSupplyId(itemId);
+  };
 
   // Opens the Batches tab with one batch expanded and scrolled into view.
   const openBatch = (id: string) => {
@@ -461,7 +731,7 @@ function TrackerApp({ data, update, saveError, onRetrySave }: TrackerAppProps) {
     await createSnapshot(data);
     update(() => next);
     setExpandedIds(new Set());
-    setActiveTab('home');
+    setActiveTab(startTab(mode));
     setSettingsPage(null);
   };
 
@@ -508,24 +778,32 @@ function TrackerApp({ data, update, saveError, onRetrySave }: TrackerAppProps) {
       return { ...d, batches: test, config: syncCounters({ ...d.config, lastBatchNumber: 0, lastTrayNumber: 0 }, test) };
     });
     setExpandedIds(new Set());
-    setActiveTab('home');
+    setActiveTab(startTab(mode));
     setSettingsPage(null);
   };
 
   return (
-    <div className="farm-app fixed inset-0 flex flex-col max-w-md mx-auto lg:max-w-lg xl:max-w-xl">
+    <div
+      className={`farm-app mode-${mode} fixed inset-0 flex flex-col max-w-md mx-auto lg:max-w-lg xl:max-w-xl`}
+      // In Shop the app's accent colour (buttons, the bottom bar's bubble) becomes the chosen Shop colour.
+      style={mode === 'shop' ? ({ '--farm-green': accentColor(config.shop.accent) } as React.CSSProperties) : undefined}
+    >
       {/* App Header */}
-      <header className="farm-app-header flex items-center justify-between px-5 pb-3 pt-[calc(0.75rem+env(safe-area-inset-top))] shrink-0">
-        <div className="flex items-center gap-2.5">
+      <header className="farm-app-header flex items-center justify-between gap-3 px-5 pb-3 pt-[calc(0.75rem+env(safe-area-inset-top))] shrink-0">
+        <div className="flex items-center gap-2.5 min-w-0 flex-1">
           <AppLogo className="w-9 h-9 shrink-0" />
-          <div>
-            <h1 className="text-base font-bold text-gray-900 leading-tight">{appInfo.appName}</h1>
-            {lastBackup && (
-              <p className="text-[10px] text-gray-400 leading-tight">
-                Backup: {new Date(lastBackup).toLocaleDateString()} {new Date(lastBackup).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-              </p>
-            )}
-          </div>
+          {shopOn ? (
+            <ModeSwitch mode={mode} onChange={switchMode} farmBadge={farmBadge} shopBadge={shopBadge} />
+          ) : (
+            <div>
+              <h1 className="text-base font-bold text-gray-900 leading-tight">{appInfo.appName}</h1>
+              {lastBackup && (
+                <p className="text-[10px] text-gray-400 leading-tight">
+                  Backup: {new Date(lastBackup).toLocaleDateString()} {new Date(lastBackup).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                </p>
+              )}
+            </div>
+          )}
         </div>
         <button
           onClick={() => setShowNotifications(true)}
@@ -565,6 +843,11 @@ function TrackerApp({ data, update, saveError, onRetrySave }: TrackerAppProps) {
               onShelves={() => setActiveTab('shelves')}
               onBatch={openBatch}
               onAllTasks={() => setShowTasks(true)}
+              alerts={alerts}
+              onSupply={openSupply}
+              sowSection={
+                <SowForOrders plans={sowing.plans} short={sowing.short} freePositions={availableSlots.length} onSow={sowFor} onAll={() => setShowSowPlan(true)} />
+              }
             />
             {batches.length === 0 && (
               <button className="farm-restore-link" onClick={() => importInputRef.current?.click()}>
@@ -682,30 +965,63 @@ function TrackerApp({ data, update, saveError, onRetrySave }: TrackerAppProps) {
           </div>
         )}
 
-        {activeTab === 'reports' && (
-          <div className="farm-stack">
-            <div className="farm-heading">
-              <div>
-                <p className="eyebrow">GROW WITH CONFIDENCE</p>
-                <h1>Farm insights</h1>
-                <p>Your harvest, in perspective.</p>
-              </div>
-            </div>
-            <ReportExport batches={batches} />
-            <ReportsPanel batches={batches} stats={stats} cropTypes={cropTypes} onOpenCropPhotos={setCropPhotos} />
-          </div>
+        {activeTab === 'supplies' && (
+          <SuppliesPanel supplies={supplies} batches={batches} onOpen={setSupplyId} onAdd={kind => setSupplyForm({ mode: 'new', kind })} />
+        )}
+
+        {activeTab === 'today' && (
+          <ShopToday
+            stock={stock}
+            sales={sales}
+            customers={customers}
+            orders={orders}
+            subscriptions={subscriptions}
+            currency={currency}
+            supply={supply.deliveries}
+            packs={packs}
+            onDeliver={deliver}
+            onMissed={d => d.subscription && markMissed(d.subscription.id, d.date, true)}
+            onOpenDelivery={openDelivery}
+            onShareDeliveries={shareDeliveries}
+            onProfit={() => setSettingsPage('profit')}
+            onOpenCrop={setStockCrop}
+            onStock={() => setActiveTab('stock')}
+            onNewSale={() => setSaleForm({})}
+            onOpenCustomer={setCustomerPage}
+          />
+        )}
+        {activeTab === 'orders' && (
+          <OrdersPanel
+            supply={supply.deliveries}
+            orders={orders}
+            subscriptions={subscriptions}
+            sales={sales}
+            customers={customers}
+            currency={currency}
+            onNewOrder={() => setOrderForm({})}
+            onNewSubscription={() => setSubForm({})}
+            onNewSale={() => setSaleForm({})}
+            onOpenDelivery={openDelivery}
+            onOpenOrder={setOrderPage}
+            onOpenSubscription={setSubPage}
+            onOpenSale={setSalePage}
+          />
+        )}
+        {activeTab === 'stock' && <StockPanel stock={stock} onOpenCrop={setStockCrop} onAdd={() => setAddingStock(true)} />}
+        {activeTab === 'customers' && (
+          <CustomersPanel customers={customers} sales={sales} currency={currency} onOpen={setCustomerPage} onAdd={() => setCustomerForm({})} />
         )}
 
         {activeTab === 'config' && (
           <div className="farm-stack">
             <div className="farm-heading">
               <div>
-                <p className="eyebrow">MAKE IT YOUR FARM</p>
+                <p className="eyebrow">{mode === 'farm' ? 'MAKE IT YOUR FARM' : 'MAKE IT YOUR SHOP'}</p>
                 <h1>Settings</h1>
                 <p>Your space, crops and preferences.</p>
               </div>
             </div>
-            <SettingsMenu config={config} cropTypes={cropTypes} lastBackup={lastBackup} onOpen={setSettingsPage} onOpenInfo={setInfoPage} />
+            <SettingsMenu config={config} cropTypes={cropTypes} lastBackup={lastBackup} mode={mode} pricedCrops={prices.length} onOpen={setSettingsPage} onOpenInfo={setInfoPage} />
           </div>
         )}
       </main>
@@ -742,15 +1058,52 @@ function TrackerApp({ data, update, saveError, onRetrySave }: TrackerAppProps) {
           <AllTasks
             batches={batches}
             cropTypes={cropTypes}
+            alerts={alerts}
+            onSupply={openSupply}
             onWater={id => handleQuickAction(id, 'watering')}
             onBatch={openBatch}
           />
+        </SwipePage>
+      )}
+      {showSowPlan && (
+        <SwipePage title="Sow for orders" onBack={() => setShowSowPlan(false)}>
+          <SowForOrdersPage plans={sowing.plans} short={sowing.short} onSow={sowFor} />
         </SwipePage>
       )}
       {settingsPage && (
         <SwipePage title={settingsTitles[settingsPage]} onBack={() => setSettingsPage(null)}>
           {settingsPage === 'layout' ? (
             <LayoutSettings key={JSON.stringify(config.farmLayout)} config={config} batches={batches} onSave={setConfig} />
+          ) : settingsPage === 'insights' ? (
+            <div className="farm-stack">
+              <ReportExport batches={batches} />
+              <ReportsPanel batches={batches} stats={stats} cropTypes={cropTypes} onOpenCropPhotos={setCropPhotos} />
+            </div>
+          ) : settingsPage === 'notifications' ? (
+            <NotificationSettingsPanel
+              settings={config.notifications}
+              shopOn={shopOn}
+              today={daySummary(data, sowing.plans, { ...config.notifications, enabled: true }, todayLocal(), todayLocal()).lines}
+              onChange={notifications => update(d => ({ ...d, config: { ...d.config, notifications } }))}
+              onTest={() => sendTestNotification(data, sowing.plans, todayLocal())}
+            />
+          ) : settingsPage === 'profit' ? (
+            <ProfitReportPanel
+              sales={sales}
+              batches={batches}
+              stock={stock}
+              supplies={supplies}
+              customers={customers}
+              currency={currency}
+              onOpenCustomer={id => {
+                setSettingsPage(null);
+                setCustomerPage(id);
+              }}
+            />
+          ) : settingsPage === 'prices' ? (
+            <PriceList prices={prices} cropTypes={cropTypes} currency={currency} onChange={next => update(d => ({ ...d, prices: next }))} />
+          ) : settingsPage === 'shop' ? (
+            <ShopSettingsPanel shop={config.shop} onChange={shop => update(d => ({ ...d, config: { ...d.config, shop } }))} />
           ) : (
             <ConfigPanel
               section={settingsPage}
@@ -773,6 +1126,278 @@ function TrackerApp({ data, update, saveError, onRetrySave }: TrackerAppProps) {
           )}
         </SwipePage>
       )}
+      {customerPage && (() => {
+        const c = customers.find(x => x.id === customerPage);
+        return c ? (
+          <SwipePage title={c.name} onBack={() => setCustomerPage(null)}>
+            <CustomerPage
+              customer={c}
+              sales={sales}
+              currency={currency}
+              onEdit={() => setCustomerForm({ id: c.id })}
+              onNewSale={() => setSaleForm({ customerId: c.id })}
+              orderSection={
+                <CustomerOrders
+                  customerId={c.id}
+                  orders={orders}
+                  subscriptions={subscriptions}
+                  onNewOrder={() => setOrderForm({ customerId: c.id })}
+                  onNewSubscription={() => setSubForm({ customerId: c.id })}
+                  onOpenOrder={setOrderPage}
+                  onOpenSubscription={setSubPage}
+                />
+              }
+              onOpenSale={setSalePage}
+              onPay={(amount, method) => payCustomer(c.id, amount, method)}
+              onDelete={() => {
+                if (customerDue(sales, c.id) > 0) return window.alert(`${c.name} still owes money. Record their payments first.`);
+                const plans = orders.some(o => o.customerId === c.id && o.status === 'open') || subscriptions.some(s => s.customerId === c.id);
+                const also = plans ? ' Their open orders and subscriptions are deleted too.' : '';
+                if (!window.confirm(`Delete ${c.name}? Their past sales are kept, without the name.${also}`)) return;
+                update(d => ({
+                  ...d,
+                  customers: d.customers.filter(x => x.id !== c.id),
+                  orders: d.orders.filter(o => o.customerId !== c.id || o.status === 'delivered'),
+                  subscriptions: d.subscriptions.filter(s => s.customerId !== c.id),
+                }));
+                setCustomerPage(null);
+              }}
+            />
+          </SwipePage>
+        ) : null;
+      })()}
+      {orderPage && (() => {
+        const o = orders.find(x => x.id === orderPage);
+        if (!o) return null;
+        const c = customers.find(x => x.id === o.customerId);
+        return (
+          <SwipePage title={`Order ${orderCode(o.number)}`} onBack={() => setOrderPage(null)}>
+            <OrderPage
+              order={o}
+              customer={c}
+              sale={sales.find(s => s.id === o.saleId)}
+              onDeliver={() => deliver({ key: o.id, date: o.deliverOn, customerId: o.customerId, items: o.items, order: o })}
+              onEdit={() => setOrderForm({ id: o.id })}
+              onStatus={status => update(d => ({ ...d, orders: d.orders.map(x => (x.id === o.id ? { ...x, status } : x)) }))}
+              onOpenSale={() => o.saleId && setSalePage(o.saleId)}
+              onOpenCustomer={() => {
+                setOrderPage(null);
+                if (c) setCustomerPage(c.id);
+              }}
+              onDelete={() => {
+                const kept = o.status === 'delivered' ? ' Its sale is kept.' : '';
+                if (!window.confirm(`Delete order ${orderCode(o.number)}?${kept}`)) return;
+                update(d => ({ ...d, orders: d.orders.filter(x => x.id !== o.id) }));
+                setOrderPage(null);
+              }}
+            />
+          </SwipePage>
+        );
+      })()}
+      {subPage && (() => {
+        const sub = subscriptions.find(x => x.id === subPage);
+        if (!sub) return null;
+        const c = customers.find(x => x.id === sub.customerId);
+        return (
+          <SwipePage title={c ? `${c.name}'s subscription` : 'Subscription'} onBack={() => setSubPage(null)}>
+            <SubscriptionPage
+              subscription={sub}
+              customer={c}
+              sales={sales}
+              supply={supply.deliveries}
+              onDeliver={date => deliver({ key: `s-${sub.id}-${date}`, date, customerId: sub.customerId, items: sub.items, mix: sub.mix, subscription: sub })}
+              onMissed={(date, missed) => markMissed(sub.id, date, missed)}
+              onSkip={date =>
+                updateSub(sub.id, s => ({ ...s, skipped: s.skipped.includes(date) ? s.skipped.filter(x => x !== date) : [...s.skipped, date] }))
+              }
+              // Resuming sets the pause to end today, so the days it covered stay in the log as paused.
+              onPause={until => updateSub(sub.id, s => ({ ...s, pausedUntil: until ?? todayLocal() }))}
+              onEnd={endOn => {
+                if (endOn && !window.confirm('End this subscription? There are no more deliveries from today.')) return;
+                updateSub(sub.id, s => ({ ...s, endOn }));
+              }}
+              onEdit={() => setSubForm({ id: sub.id })}
+              onOpenSale={setSalePage}
+              onOpenCustomer={() => {
+                setSubPage(null);
+                if (c) setCustomerPage(c.id);
+              }}
+              onDelete={() => {
+                if (!window.confirm('Delete this subscription? Sales already delivered are kept.')) return;
+                update(d => ({ ...d, subscriptions: d.subscriptions.filter(x => x.id !== sub.id) }));
+                setSubPage(null);
+              }}
+            />
+          </SwipePage>
+        );
+      })()}
+      {salePage && (() => {
+        const sale = sales.find(x => x.id === salePage);
+        if (!sale) return null;
+        const c = customers.find(x => x.id === sale.customerId);
+        return (
+          <SwipePage title={`Sale ${saleCode(sale.number)}`} onBack={() => setSalePage(null)}>
+            <SalePage
+              sale={sale}
+              customer={c}
+              currency={currency}
+              onPay={(amount, method) => paySale(sale.id, amount, method)}
+              onOpenCustomer={() => {
+                if (!c) return;
+                setSalePage(null);
+                setCustomerPage(c.id);
+              }}
+              onDelete={() => {
+                const linked = orders.some(o => o.saleId === sale.id) || subscriptions.some(s => s.delivered.some(x => x.saleId === sale.id));
+                const reopen = linked ? ' The delivery goes back on the list.' : '';
+                if (!window.confirm(`Delete this sale? Its microgreens go back into stock.${reopen}`)) return;
+                deleteSale(sale.id);
+                setSalePage(null);
+              }}
+            />
+          </SwipePage>
+        );
+      })()}
+      {orderForm && (
+        <SwipePage title={orderForm.id ? 'Edit order' : 'New order'} onBack={() => setOrderForm(null)}>
+          <OrderForm
+            customers={customers}
+            cropTypes={cropTypes}
+            order={orders.find(o => o.id === orderForm.id)}
+            customerId={orderForm.customerId}
+            onAddCustomer={() => setCustomerForm({})}
+            onSave={saveOrder}
+          />
+        </SwipePage>
+      )}
+      {subForm && (
+        <SwipePage title={subForm.id ? 'Edit subscription' : 'New subscription'} onBack={() => setSubForm(null)}>
+          <SubscriptionForm
+            customers={customers}
+            cropTypes={cropTypes}
+            subscription={subscriptions.find(s => s.id === subForm.id)}
+            customerId={subForm.customerId}
+            onAddCustomer={() => setCustomerForm({})}
+            onSave={saveSub}
+          />
+        </SwipePage>
+      )}
+      {customerForm && (
+        <SwipePage title={customerForm.id ? 'Edit customer' : 'Add customer'} onBack={() => setCustomerForm(null)}>
+          <CustomerForm
+            customer={customers.find(c => c.id === customerForm.id)}
+            existing={customers}
+            onSave={c => {
+              saveCustomer(c);
+              setCustomerForm(null);
+              // Added from an order or subscription form: choose them there; otherwise open their page.
+              if (customerForm.id) return;
+              if (subForm) setSubForm({ ...subForm, customerId: c.id });
+              else if (orderForm) setOrderForm({ ...orderForm, customerId: c.id });
+              else setCustomerPage(c.id);
+            }}
+          />
+        </SwipePage>
+      )}
+      {saleForm && (
+        <SwipePage title={saleForm.items ? `Deliver to ${customers.find(c => c.id === saleForm.customerId)?.name ?? 'customer'}` : 'New sale'} onBack={() => setSaleForm(null)}>
+          <SaleForm
+            customers={customers}
+            prices={prices}
+            stock={stock}
+            cropTypes={cropTypes}
+            currency={currency}
+            customerId={saleForm.customerId}
+            items={saleForm.items}
+            delivery={!!saleForm.items}
+            onSave={saveSale}
+          />
+        </SwipePage>
+      )}
+      {stockCrop && (
+        <SwipePage title={`${stockCrop} stock`} onBack={() => setStockCrop(null)}>
+          <StockCrop
+            crop={stockCrop}
+            stock={stock}
+            batches={batches}
+            onMove={(lotId, move) => update(d => ({ ...d, stock: moveStock(d.stock, lotId, move) }))}
+          />
+        </SwipePage>
+      )}
+      {addingStock && (
+        <SwipePage title="Add stock" onBack={() => setAddingStock(false)}>
+          <AddStock
+            cropTypes={cropTypes}
+            onSave={lot => {
+              update(d => ({ ...d, stock: [...d.stock, lot] }));
+              setAddingStock(false);
+            }}
+          />
+        </SwipePage>
+      )}
+      {supplyId && (() => {
+        const item = supplies.find(i => i.id === supplyId);
+        return item ? (
+          <SwipePage title={item.name} onBack={() => setSupplyId(null)}>
+            <SupplyDetail
+              item={item}
+              batches={batches}
+              currency={currency}
+              onChange={saveSupply}
+              onEdit={() => setSupplyForm({ mode: 'edit', id: item.id })}
+              onAddLot={() => setSupplyForm({ mode: 'lot', itemId: item.id })}
+              onEditLot={lotId => setSupplyForm({ mode: 'lot', itemId: item.id, lotId })}
+              onDelete={() => {
+                if (!window.confirm(`Delete ${item.name} and its purchases? Batches keep the record of what they used.`)) return;
+                setSupplies(prev => prev.filter(i => i.id !== item.id));
+                setSupplyId(null);
+              }}
+            />
+          </SwipePage>
+        ) : null;
+      })()}
+      {supplyForm && (() => {
+        if (supplyForm.mode === 'lot') {
+          const item = supplies.find(i => i.id === supplyForm.itemId);
+          if (!item) return null;
+          const lot = item.lots.find(l => l.id === supplyForm.lotId);
+          return (
+            <SwipePage title={lot ? 'Edit purchase' : `Add ${item.name}`} onBack={() => setSupplyForm(null)}>
+              <LotForm
+                item={item}
+                lot={lot}
+                currency={currency}
+                onSave={saved => {
+                  saveSupply({ ...item, lots: lot ? item.lots.map(l => (l.id === saved.id ? saved : l)) : [...item.lots, saved] });
+                  setSupplyForm(null);
+                }}
+                onDelete={() => {
+                  if (!window.confirm('Delete this purchase? Its stock is removed.')) return;
+                  saveSupply({ ...item, lots: item.lots.filter(l => l.id !== lot?.id) });
+                  setSupplyForm(null);
+                }}
+              />
+            </SwipePage>
+          );
+        }
+        const editing = supplyForm.mode === 'edit' ? supplies.find(i => i.id === supplyForm.id) : undefined;
+        return (
+          <SwipePage title={editing ? `Edit ${editing.name}` : 'Add supply'} onBack={() => setSupplyForm(null)}>
+            <SupplyForm
+              item={editing}
+              kind={supplyForm.mode === 'new' ? supplyForm.kind : undefined}
+              cropTypes={cropTypes}
+              existing={supplies}
+              currency={currency}
+              onSave={item => {
+                saveSupply(item);
+                setSupplyForm(null);
+                if (!editing) setSupplyId(item.id);
+              }}
+            />
+          </SwipePage>
+        );
+      })()}
       {trayBatch && tray && (
         <SwipePage onBack={() => setSelectedTray(null)}>
           <TrayDetail
@@ -944,6 +1569,8 @@ function TrackerApp({ data, update, saveError, onRetrySave }: TrackerAppProps) {
         cropTypes={cropTypes}
         config={config}
         freeSlots={availableSlots}
+        supplies={supplies}
+        preset={batchPreset}
       />
 
       {/* Quick Action Modal */}
