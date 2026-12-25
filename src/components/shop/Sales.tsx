@@ -1,12 +1,13 @@
 import { useMemo, useState } from 'react';
 import { Plus, Share2, ShoppingBag, Trash2, X } from 'lucide-react';
-import { CropPrice, CropType, Customer, CustomerType, OrderItem, PaymentMethod, Sale, StockLot } from '../../types';
-import { formatMoney } from '../../data/shop';
+import { CropPrice, CropType, Customer, CustomerType, OrderItem, PaymentMethod, Sale, SaleItem, StockLot } from '../../types';
+import { BOX_SIZES, formatMoney } from '../../data/shop';
 import { appInfo } from '../../data/appInfo';
 import { formatDate, todayLocal } from '../../utils/dateUtils';
 import { formatGrams, newId } from '../../utils/batches';
 import { stockByCrop } from '../../utils/stock';
-import { CUSTOMER_TYPES, dueOn, itemsTotal, paidOn, PAYMENT_METHODS, priceFor, saleCode } from '../../utils/sales';
+import { boxesText, CUSTOMER_TYPES, dueOn, itemsTotal, paidOn, PAYMENT_METHODS, priceFor, saleCode } from '../../utils/sales';
+import BoxArt from './BoxArt';
 
 interface Line {
   key: string;
@@ -14,6 +15,7 @@ interface Line {
   grams: string;
   amount: string;
   edited: boolean; // price typed by hand, not from the price list
+  boxes?: Record<number, number>; // box size in grams → how many; absent when the grams were typed
 }
 
 const num = (s: string) => {
@@ -61,6 +63,12 @@ export function SaleForm({ customers, prices, stock, cropTypes, currency, custom
       : [{ key: newId(), crop: '', grams: '', amount: '', edited: false }]
   );
   const setLine = (key: string, patch: Partial<Line>) => setLines(ls => ls.map(l => (l.key === key ? priced({ ...l, ...patch }) : l)));
+  // Adding or removing a box sets the grams to what's in the boxes.
+  const setBoxes = (l: Line, size: number, count: number) => {
+    const boxes = { ...l.boxes, [size]: Math.max(0, count) };
+    const grams = BOX_SIZES.reduce((n, s) => n + s * (boxes[s] ?? 0), 0);
+    setLine(l.key, grams > 0 ? { boxes, grams: String(grams) } : { boxes: undefined, grams: '', amount: l.edited ? l.amount : '' });
+  };
   const changeCustomer = (id: string) => {
     setCustomerId(id);
     const t = customers.find(c => c.id === id)?.type;
@@ -73,13 +81,14 @@ export function SaleForm({ customers, prices, stock, cropTypes, currency, custom
   const paid = paidText == null ? total : num(paidText);
 
   const save = () => {
-    const items = [];
+    const items: SaleItem[] = [];
     for (const l of lines) {
       if (!l.crop && !l.grams) continue;
       if (!l.crop) return setError('Choose a crop for each line.');
       if (!(num(l.grams) > 0)) return setError(`Enter the grams of ${l.crop}.`);
       if (!(num(l.amount) >= 0) || l.amount.trim() === '') return setError(`Enter the price of ${l.crop}.`);
-      items.push({ crop: l.crop, grams: Math.round(num(l.grams) * 10) / 10, amount: Math.round(num(l.amount) * 100) / 100 });
+      const boxes = BOX_SIZES.map(size => ({ size, count: l.boxes?.[size] ?? 0 })).filter(b => b.count > 0);
+      items.push({ crop: l.crop, grams: Math.round(num(l.grams) * 10) / 10, amount: Math.round(num(l.amount) * 100) / 100, ...(boxes.length ? { boxes } : {}) });
     }
     if (!items.length) return setError('Add what was sold.');
     if (disc < 0 || disc > itemsTotal(items)) return setError('The discount must be between 0 and the total.');
@@ -130,10 +139,36 @@ export function SaleForm({ customers, prices, stock, cropTypes, currency, custom
                   </option>
                 ))}
               </select>
+              {!delivery && (
+                <div className="box-choices" role="group" aria-label="Boxes">
+                  {BOX_SIZES.map((size, i) => {
+                    const count = l.boxes?.[size] ?? 0;
+                    const price = l.crop ? priceFor(prices, l.crop, size, type) : undefined;
+                    return (
+                      <div key={size} className={`box-choice ${count > 0 ? 'chosen' : ''}`}>
+                        <button className="box-add" onClick={() => setBoxes(l, size, count + 1)} aria-label={`Add a ${size} g box`}>
+                          <BoxArt grams={size} large={i === BOX_SIZES.length - 1} />
+                          <b>{size} g box</b>
+                          <small>{price != null ? formatMoney(price, currency) : 'Tap to add'}</small>
+                        </button>
+                        <div className="box-count">
+                          <button onClick={() => setBoxes(l, size, count - 1)} disabled={count === 0} aria-label={`Remove a ${size} g box`}>
+                            −
+                          </button>
+                          <b aria-live="polite">{count}</b>
+                          <button onClick={() => setBoxes(l, size, count + 1)} aria-label={`One more ${size} g box`}>
+                            +
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
               <div className="sale-line-row">
                 <label className="supply-field">
                   <span>Grams</span>
-                  <input value={l.grams} onChange={e => setLine(l.key, { grams: e.target.value })} inputMode="decimal" placeholder="100" aria-label="Grams" />
+                  <input value={l.grams} onChange={e => setLine(l.key, { grams: e.target.value, boxes: undefined })} inputMode="decimal" placeholder="100" aria-label="Grams" />
                 </label>
                 <label className="supply-field">
                   <span>Price ({currency})</span>
@@ -220,7 +255,7 @@ export const billText = (sale: Sale, customer: Customer | undefined, currency: s
     `Bill ${saleCode(sale.number)} · ${formatDate(sale.date)}`,
     customer ? `For ${customer.name}` : '',
     '',
-    ...sale.items.map(i => `${i.crop} ${formatGrams(i.grams)}: ${formatMoney(i.amount, currency)}`),
+    ...sale.items.map(i => `${i.crop} ${formatGrams(i.grams)}${i.boxes ? ` (${boxesText(i.boxes)})` : ''}: ${formatMoney(i.amount, currency)}`),
     sale.discount ? `Discount: −${formatMoney(sale.discount, currency)}` : '',
     `Total: ${formatMoney(sale.total, currency)}`,
     paidOn(sale) > 0 ? `Paid: ${formatMoney(paidOn(sale), currency)}` : '',
@@ -275,6 +310,7 @@ export function SalePage({ sale, customer, currency, onPay, onDelete, onOpenCust
             <li key={n}>
               <span>
                 {i.crop} · {formatGrams(i.grams)}
+                {i.boxes && <small>{boxesText(i.boxes)}</small>}
               </span>
               <span>{formatMoney(i.amount, currency)}</span>
             </li>
