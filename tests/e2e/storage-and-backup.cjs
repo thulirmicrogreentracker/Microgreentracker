@@ -3,7 +3,7 @@ const fs = require('fs');
 const path = require('path');
 const { execSync } = require('child_process');
 
-const URL = 'http://localhost:4173/';
+const URL = process.env.E2E_URL || 'http://localhost:4173/';
 // Screenshots and downloaded files go here.
 const OUT = process.env.E2E_OUT || fs.mkdtempSync(path.join(require('os').tmpdir(), 'microgreen-e2e-'));
 const ASSETS = path.join(__dirname, '..', '..', 'assets');

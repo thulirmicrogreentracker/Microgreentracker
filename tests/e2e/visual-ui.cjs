@@ -67,7 +67,7 @@ fs.mkdirSync(out, { recursive: true });
     );
     localStorage.setItem('visual-test-seeded', '1');
   });
-  await page.goto('http://localhost:4173/');
+  await page.goto(process.env.E2E_URL || 'http://localhost:4173/');
   await page.getByRole('heading', { name: 'My farm.' }).waitFor();
   await page
     .locator('.tray-art img')
@@ -178,6 +178,7 @@ fs.mkdirSync(out, { recursive: true });
   await page.getByLabel('Currency').selectOption('USD');
   await page.getByText('Example: US$1,250.50').waitFor();
   assert.equal(await accent(), '#2563a8');
+  await page.waitForTimeout(700); // let the change be saved before reloading
   await page.reload();
   await nav('Settings').waitFor();
   assert.deepEqual(await navLabels(), ['Today', 'Orders', 'Stock', 'Customers', 'Settings']);

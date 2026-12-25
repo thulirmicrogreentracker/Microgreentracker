@@ -2053,6 +2053,68 @@ body {
   align-items: end;
   gap: 10px;
 }
+/* Boxes to pick in a new sale: a picture to tap, and how many. */
+.box-choices {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.box-choice {
+  overflow: hidden;
+  border: 1.5px solid var(--farm-border);
+  border-radius: 16px;
+  background: #fafbf7;
+}
+.box-choice.chosen {
+  border-color: var(--farm-green);
+  background: color-mix(in srgb, var(--farm-green) 7%, white);
+}
+.box-add {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 100%;
+  padding: 10px 8px 6px;
+}
+/* Both pictures stand on the same line, the small box drawn smaller. */
+.box-add img {
+  width: 100%;
+  max-width: 150px;
+  aspect-ratio: 480 / 337;
+  object-fit: contain;
+  object-position: bottom;
+  margin-bottom: 6px;
+}
+.box-choice:first-child .box-add img {
+  padding: 14% 9% 0;
+}
+.box-add b {
+  font-size: 14px;
+  color: var(--farm-ink);
+}
+.box-add small {
+  font-size: 12px;
+  color: var(--farm-muted);
+}
+.box-count {
+  display: grid;
+  grid-template-columns: 44px 1fr 44px;
+  align-items: center;
+  border-top: 1px solid var(--farm-border);
+  text-align: center;
+}
+.box-count button {
+  height: 44px;
+  font-size: 20px;
+  color: var(--farm-green);
+}
+.box-count button:disabled {
+  opacity: 0.35;
+}
+.box-count b {
+  font-size: 15px;
+  color: var(--farm-ink);
+}
 .sale-remove {
   display: grid;
   place-items: center;
@@ -2092,6 +2154,12 @@ body {
   padding: 8px 0;
   font-size: 14px;
   border-bottom: 1px solid #f0f2ea;
+}
+.sale-items li small {
+  display: block;
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--farm-muted);
 }
 .sale-items-total {
   font-weight: 700;

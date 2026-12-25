@@ -56,6 +56,15 @@ try {
   assert.deepEqual(stock.map(l => l.remaining), [300, 400]);
   assert.deepEqual(stock[1].moves.map(m => m.ref), ['sale-2']);
 
+  // The boxes sold are kept when they add up to the grams, and listed biggest first.
+  const boxed = sa.normalizeSales([{ id: 'x', items: [
+    { crop: 'Radish', grams: 250, amount: 100, boxes: [{ size: 50, count: 1 }, { size: 100, count: 2 }] },
+    { crop: 'Radish', grams: 80, amount: 40, boxes: [{ size: 50, count: 1 }] },
+    { crop: 'Radish', grams: 50, amount: 40, boxes: 'x' },
+  ] }])[0].items;
+  assert.equal(sa.boxesText(boxed[0].boxes), '2 × 100 g, 1 × 50 g');
+  assert(!('boxes' in boxed[1]) && !('boxes' in boxed[2]));
+
   // Damaged data is repaired; sales without a number are numbered after the highest; old data loads empty.
   const data = normalizeAppData({
     customers: [{ id: 'c1', name: ' Priya ', type: 'vip' }, { name: 'no id' }],

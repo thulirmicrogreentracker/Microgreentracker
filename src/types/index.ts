@@ -267,6 +267,12 @@ export interface SaleItem {
   crop: string;
   grams: number;
   amount: number; // the line's price
+  boxes?: SaleBox[]; // the boxes picked, adding up to the grams; none when the grams were typed
+}
+
+export interface SaleBox {
+  size: number; // grams in the box
+  count: number;
 }
 
 // A sale: microgreens taken from stock, with what was paid. Paid less than the total means the rest is owed.

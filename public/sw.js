@@ -1,4 +1,4 @@
-const CACHE_NAME = 'microgreen-manager-v1';
+const CACHE_NAME = 'microgreen-manager-v2';
 const ASSETS = [
   '/',
   '/index.html',
@@ -21,20 +21,19 @@ self.addEventListener('activate', (event) => {
   self.clients.claim();
 });
 
+// The newest version from the network, and the saved copy only when offline. (Version 1 used the saved copy first, so
+// an updated app never showed up.)
 self.addEventListener('fetch', (event) => {
-  if (event.request.method !== 'GET') return;
+  if (event.request.method !== 'GET' || new URL(event.request.url).origin !== self.location.origin) return;
   event.respondWith(
-    caches.match(event.request).then((cached) => {
-      return (
-        cached ||
-        fetch(event.request)
-          .then((response) => {
-            const clone = response.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
-            return response;
-          })
-          .catch(() => cached)
-      );
-    })
+    fetch(event.request)
+      .then((response) => {
+        if (response.ok) {
+          const clone = response.clone();
+          event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone)));
+        }
+        return response;
+      })
+      .catch(() => caches.match(event.request).then((cached) => cached || Response.error()))
   );
 });

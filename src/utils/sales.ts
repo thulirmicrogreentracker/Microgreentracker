@@ -1,4 +1,4 @@
-import { CropPrice, Customer, CustomerType, Payment, PaymentMethod, Sale, SaleItem, StockLot } from '../types';
+import { CropPrice, Customer, CustomerType, Payment, PaymentMethod, Sale, SaleBox, SaleItem, StockLot } from '../types';
 
 export const CUSTOMER_TYPES: { type: CustomerType; label: string }[] = [
   { type: 'home', label: 'Home' },
@@ -101,13 +101,25 @@ export const normalizePrices = (raw: unknown): CropPrice[] =>
       return { crop: p.crop.trim(), per100g: amount(p.per100g), ...(Object.keys(byType).length ? { byType } : {}) };
     });
 
+// Boxes for the bill, biggest first: "2 × 100 g, 1 × 50 g".
+export const boxesText = (boxes: SaleBox[]): string =>
+  [...boxes].sort((a, b) => b.size - a.size).map(b => `${b.count} × ${b.size} g`).join(', ');
+
+// Keeps a sale's boxes only when they are whole and add up to its grams.
+const normalizeBoxes = (raw: unknown, grams: number): { boxes?: SaleBox[] } => {
+  const boxes = (Array.isArray(raw) ? raw : [])
+    .filter((b): b is SaleBox => !!b && b.size > 0 && Number.isInteger(b.count) && b.count > 0)
+    .map(b => ({ size: b.size, count: b.count }));
+  return boxes.length && boxes.reduce((n, b) => n + b.size * b.count, 0) === grams ? { boxes } : {};
+};
+
 export const normalizeSales = (raw: unknown): Sale[] =>
   (Array.isArray(raw) ? raw : [])
     .filter((s): s is Partial<Sale> => !!s && typeof s === 'object' && typeof (s as Sale).id === 'string')
     .map(s => {
       const items = (Array.isArray(s.items) ? s.items : [])
         .filter(i => i && text(i.crop))
-        .map(i => ({ crop: i.crop.trim(), grams: amount(i.grams), amount: amount(i.amount) }));
+        .map(i => ({ crop: i.crop.trim(), grams: amount(i.grams), amount: amount(i.amount), ...normalizeBoxes(i.boxes, amount(i.grams)) }));
       const discount = amount(s.discount) || undefined;
       return {
         id: s.id!,
