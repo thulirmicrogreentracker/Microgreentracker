@@ -35,6 +35,11 @@ fs.mkdirSync(out, { recursive: true });
   const grams = page.getByLabel('Grams', { exact: true });
   const price = page.getByLabel('Price', { exact: true });
   const add = size => page.getByRole('button', { name: `Add a ${size} g box` });
+  assert(await page.evaluate(async () => {
+    const pictures = [...document.querySelectorAll('.box-add img')];
+    await Promise.all(pictures.map(p => p.decode()));
+    return pictures.length === 2 && pictures.every(p => p.naturalWidth > 0);
+  }), 'box pictures load');
   await page.screenshot({ path: `${out}/01-empty.png` });
 
   // The crop can be chosen after the boxes; the price comes from the price list either way.

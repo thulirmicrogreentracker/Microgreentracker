@@ -60,5 +60,6 @@ export const formatMoney = (amount: number, currency: string): string =>
     maximumFractionDigits: 2,
   }).format(amount);
 
-// The boxes microgreens are sold in, in grams, offered with a picture in a new sale.
+// The boxes microgreens are sold in, in grams, offered with a picture in a new sale
+// (public/images/box-<size>g.webp).
 export const BOX_SIZES = [50, 100];

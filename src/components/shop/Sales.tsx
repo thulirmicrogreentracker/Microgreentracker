@@ -7,7 +7,6 @@ import { formatDate, todayLocal } from '../../utils/dateUtils';
 import { formatGrams, newId } from '../../utils/batches';
 import { stockByCrop } from '../../utils/stock';
 import { boxesText, CUSTOMER_TYPES, dueOn, itemsTotal, paidOn, PAYMENT_METHODS, priceFor, saleCode } from '../../utils/sales';
-import BoxArt from './BoxArt';
 
 interface Line {
   key: string;
@@ -141,13 +140,13 @@ export function SaleForm({ customers, prices, stock, cropTypes, currency, custom
               </select>
               {!delivery && (
                 <div className="box-choices" role="group" aria-label="Boxes">
-                  {BOX_SIZES.map((size, i) => {
+                  {BOX_SIZES.map(size => {
                     const count = l.boxes?.[size] ?? 0;
                     const price = l.crop ? priceFor(prices, l.crop, size, type) : undefined;
                     return (
                       <div key={size} className={`box-choice ${count > 0 ? 'chosen' : ''}`}>
                         <button className="box-add" onClick={() => setBoxes(l, size, count + 1)} aria-label={`Add a ${size} g box`}>
-                          <BoxArt grams={size} large={i === BOX_SIZES.length - 1} />
+                          <img src={`/images/box-${size}g.webp`} alt="" draggable={false} />
                           <b>{size} g box</b>
                           <small>{price != null ? formatMoney(price, currency) : 'Tap to add'}</small>
                         </button>

@@ -2076,11 +2076,17 @@ body {
   width: 100%;
   padding: 10px 8px 6px;
 }
-.box-add .box-art {
+/* Both pictures stand on the same line, the small box drawn smaller. */
+.box-add img {
   width: 100%;
-  max-width: 128px;
-  height: auto;
-  margin-bottom: 4px;
+  max-width: 150px;
+  aspect-ratio: 480 / 337;
+  object-fit: contain;
+  object-position: bottom;
+  margin-bottom: 6px;
+}
+.box-choice:first-child .box-add img {
+  padding: 14% 9% 0;
 }
 .box-add b {
   font-size: 14px;
